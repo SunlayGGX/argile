@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- icon.svg simplified for 32 px and below: bigger ball, bolder crease and pen, no shadow. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#34363d"/>
+      <stop offset="1" stop-color="#18191c"/>
+    </linearGradient>
+    <radialGradient id="clay" cx="0.36" cy="0.3" r="0.78">
+      <stop offset="0" stop-color="#f7c9ab"/>
+      <stop offset="0.25" stop-color="#e5946b"/>
+      <stop offset="0.7" stop-color="#c45e37"/>
+      <stop offset="1" stop-color="#7a2e19"/>
+    </radialGradient>
+    <clipPath id="ball"><circle cx="112" cy="146" r="100"/></clipPath>
+  </defs>
+
+  <rect width="256" height="256" rx="48" fill="url(#bg)"/>
+  <circle cx="112" cy="146" r="100" fill="url(#clay)"/>
+  <g clip-path="url(#ball)" fill="none" stroke-linecap="round">
+    <path d="M10 196 C 60 156, 104 204, 168 118" stroke="#6e2412" stroke-width="28"/>
+  </g>
+  <g transform="translate(170 114) rotate(45)">
+    <path d="M0 0 L -14 -30 L 14 -30 Z" fill="#26272b"/>
+    <rect x="-16" y="-110" width="32" height="84" rx="10" fill="#e9eaed"/>
+    <rect x="-16" y="-44" width="32" height="14" fill="#e8913a"/>
+  </g>
+</svg>

@@ -85,6 +85,7 @@ Windows tip: turn on *Settings → Bluetooth & devices → Pen & Windows Ink →
 - `core/argile.h`, `core/argile.cpp`: C++ sculpt core (mesh, BVH, brushes, undo, Loop subdivision levels, voxel remesh, OBJ).
 - `core/test.cpp`: core tests and benchmark.
 - `native/app.cpp`: desktop app. `native/setup.iss`: Inno Setup installer script.
+- `native/icon/`: app icon (`icon.svg`, `icon-small.svg` for 32 px and below) and installer art. `python native/icon/make.py` regenerates `argile.ico` and the wizard images; it needs Chrome or Edge and Pillow.
 - `src/`: web app and JS core (`mesh.js`, `brushes.js`, `topology.js`, `history.js`, `io.js`, `main.js`).
 - `test/selfcheck.mjs`, `test/bench.mjs`: JS tests and benchmark.
 
@@ -92,3 +93,7 @@ Windows tip: turn on *Settings → Bluetooth & devices → Pen & Windows Ink →
 
 - **WebAssembly build of the C++ core**, so the web version runs at near-desktop speed. It needs a wasm compiler (Zig, Emscripten or wasi-sdk), which isn't installed here.
 - **Settings persistence** in the desktop app.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

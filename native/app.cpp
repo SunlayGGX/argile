@@ -1102,7 +1102,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   WNDCLASSEXW wc{sizeof wc};
   wc.style = CS_HREDRAW | CS_VREDRAW; wc.lpfnWndProc = wndProc; wc.hInstance = inst;
   wc.hCursor = LoadCursor(nullptr, IDC_ARROW); wc.lpszClassName = L"ArgileWnd";
-  wc.hIcon = LoadIcon(nullptr, IDI_APPLICATION);
+  wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(1));  // native/app.rc; the small icon comes from the same resource
   RegisterClassExW(&wc);
   hwnd = CreateWindowExW(0, wc.lpszClassName, L"Argile", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 1600, 1000, nullptr, nullptr, inst, nullptr);
   dpi = GetDpiForWindow(hwnd) / 96.f;

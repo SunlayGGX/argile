@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 164 314">
+  <!-- Installer welcome/finish page image (Inno's 164x314 slot). make.py renders it at 3x. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2c2e34"/>
+      <stop offset="1" stop-color="#141517"/>
+    </linearGradient>
+  </defs>
+  <rect width="164" height="314" fill="url(#bg)"/>
+  <image href="icon.svg" x="27" y="78" width="110" height="110"/>
+  <text x="82" y="222" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="26" font-weight="600" fill="#e9eaed">Argile</text>
+  <text x="82" y="243" text-anchor="middle" font-family="Segoe UI, sans-serif" font-size="11" fill="#8d9097">Sculpt with pen and touch</text>
+</svg>

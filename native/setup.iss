@@ -24,7 +24,12 @@ PrivilegesRequiredOverridesAllowed=dialog
 ArchitecturesAllowed=x64compatible or arm64
 ArchitecturesInstallIn64BitMode=x64compatible or arm64
 MinVersion=10.0
-WizardStyle=modern
+WizardStyle=modern dynamic
+; Icon and wizard art come from native/icon/make.py.
+SetupIconFile=icon\argile.ico
+WizardImageFile=icon\wizard.png
+WizardSmallImageFile=icon\wizard-small.png
+LicenseFile=..\LICENSE
 Compression=lzma2
 SolidCompression=yes
 OutputDir=..\build

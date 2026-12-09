@@ -2,6 +2,7 @@
   "name": "argile",
   "version": "0.0.1",
   "description": "Touch-and-pen digital sculpting in the browser",
+  "license": "MIT",
   "scripts": {
     "test": "node test/selfcheck.mjs",
     "dev": "vite --host",
