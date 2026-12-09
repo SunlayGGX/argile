@@ -20,7 +20,8 @@ namespace argile {
 
 static constexpr uint32_t LEAF_TRIS = 256;       // sculpt chunk size: small enough for cheap per-frame normals/uploads
 static constexpr uint32_t NONE = 0xffffffffu;
-static constexpr size_t MAX_UNDO = 60, MAX_TOPO_UNDO = 6;
+static constexpr size_t MAX_UNDO = 60;
+static constexpr size_t MAX_TOPO_BYTES = (size_t)1 << 30;  // memory budget of the whole undo history
 
 // ---------------------------------------------------------------- threads
 #ifndef __wasm__
@@ -90,6 +91,7 @@ static inline void cross3(const float* a, const float* b, float* o) {
   o[0] = a[1] * b[2] - a[2] * b[1]; o[1] = a[2] * b[0] - a[0] * b[2]; o[2] = a[0] * b[1] - a[1] * b[0];
 }
 static inline float clampf(float x, float a, float b) { return x < a ? a : (x > b ? b : x); }
+static inline bool finite(float x) { uint32_t u; memcpy(&u, &x, 4); return (u & 0x7f800000u) != 0x7f800000u; }  // safe under /fp:fast
 
 static inline float boxDist2(const Node& n, const float* p) {
   float d2 = 0;
@@ -131,38 +133,69 @@ static Adj buildAdj(uint32_t n, const std::vector<uint32_t>& idx) {
   a.vfList.resize(idx.size());
   std::vector<uint32_t> fill(a.vfStart.begin(), a.vfStart.end() - 1);
   for (size_t i = 0; i < idx.size(); i++) a.vfList[fill[idx[i]]++] = (uint32_t)(i / 3);
-  std::vector<uint32_t> mark(n, NONE);
+  // neighbors: count, then fill, both in parallel; each vertex dedupes in a small local list (valence is small)
   a.nbStart.assign(n + 1, 0);
-  for (int pass = 0; pass < 2; pass++) {
-    std::fill(mark.begin(), mark.end(), NONE);
-    for (uint32_t v = 0; v < n; v++) {
-      uint32_t c = pass ? a.nbStart[v] : 0;
-      for (uint32_t s = a.vfStart[v]; s < a.vfStart[v + 1]; s++) {
-        const uint32_t* t = &idx[3 * a.vfList[s]];
-        for (int k = 0; k < 3; k++) {
-          uint32_t u = t[k];
-          if (u == v || mark[u] == v) continue;
-          mark[u] = v;
-          if (pass) a.nbList[c] = u;
-          c++;
-        }
+  auto neighbors = [&](uint32_t v, uint32_t* out, uint32_t* tmp, uint32_t cap) {
+    uint32_t c = 0;
+    uint32_t* dst = out ? out : tmp;
+    for (uint32_t s = a.vfStart[v]; s < a.vfStart[v + 1]; s++) {
+      const uint32_t* t = &idx[3 * a.vfList[s]];
+      for (int k = 0; k < 3; k++) {
+        uint32_t u = t[k];
+        if (u == v) continue;
+        bool seen = false;
+        for (uint32_t q = 0; q < c && !seen; q++) seen = dst[q] == u;
+        if (!seen && c < cap) dst[c++] = u;
       }
-      if (!pass) a.nbStart[v + 1] = a.nbStart[v] + c;
     }
-    if (!pass) a.nbList.resize(a.nbStart[n]);
-  }
+    return c;
+  };
+  pfor(n, 16384, [&](size_t b, size_t e) {
+    std::vector<uint32_t> tmp;
+    for (size_t v = b; v < e; v++) {
+      uint32_t cap = 2 * (a.vfStart[v + 1] - a.vfStart[v]) + 2;  // a manifold fan has one neighbor per face, borders one more
+      if (tmp.size() < cap) tmp.resize(cap);
+      a.nbStart[v + 1] = neighbors((uint32_t)v, nullptr, tmp.data(), cap);
+    }
+  });
+  for (uint32_t i = 0; i < n; i++) a.nbStart[i + 1] += a.nbStart[i];
+  a.nbList.resize(a.nbStart[n]);
+  pfor(n, 16384, [&](size_t b, size_t e) {
+    for (size_t v = b; v < e; v++) neighbors((uint32_t)v, &a.nbList[a.nbStart[v]], nullptr, a.nbStart[v + 1] - a.nbStart[v]);
+  });
   return a;
 }
 
 // ---------------------------------------------------------------- BVH build
+static inline uint32_t mortonSpread(uint32_t v) {  // 10 bits -> every third bit
+  v = (v * 0x00010001u) & 0xFF0000FFu; v = (v * 0x00000101u) & 0x0F00F00Fu;
+  v = (v * 0x00000011u) & 0xC30C30C3u; v = (v * 0x00000005u) & 0x49249249u;
+  return v;
+}
+
+// Triangles sorted along a Morton curve of their centroids, then ranges halved: a balanced tree with compact
+// leaves, built in about one sort (the dynamic-topology path rebuilds the mesh every frame).
 static std::vector<Node> buildBVH(const float* P, const uint32_t* idx, uint32_t nt, uint32_t leafSize, std::vector<uint32_t>& order) {
   std::vector<float> cen((size_t)nt * 3);
   pfor(nt, 65536, [&](size_t b, size_t e) {
     for (size_t t = b; t < e; t++)
       for (int k = 0; k < 3; k++) cen[3 * t + k] = (P[3 * idx[3 * t] + k] + P[3 * idx[3 * t + 1] + k] + P[3 * idx[3 * t + 2] + k]) * (1.f / 3);
   });
+  float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+  for (size_t i = 0; i < cen.size(); i += 3)
+    for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], cen[i + k]); mx[k] = std::max(mx[k], cen[i + k]); }
+  float ext = std::max({mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2], 1e-20f}), q = 1023.f / ext;
+  std::vector<uint64_t> keys(nt);
+  pfor(nt, 65536, [&](size_t b, size_t e) {
+    for (size_t t = b; t < e; t++) {
+      uint32_t c[3];
+      for (int k = 0; k < 3; k++) c[k] = (uint32_t)clampf((cen[3 * t + k] - mn[k]) * q, 0, 1023);
+      keys[t] = (uint64_t)(mortonSpread(c[0]) | mortonSpread(c[1]) << 1 | mortonSpread(c[2]) << 2) << 32 | t;
+    }
+  });
+  std::sort(keys.begin(), keys.end());
   order.resize(nt);
-  std::iota(order.begin(), order.end(), 0u);
+  for (uint32_t i = 0; i < nt; i++) order[i] = (uint32_t)keys[i];
   std::vector<Node> nodes;
   nodes.reserve(4 * (nt / std::max(1u, leafSize / 2)) + 8);
   std::function<int(uint32_t, uint32_t, int)> rec = [&](uint32_t s, uint32_t e, int parent) -> int {
@@ -170,14 +203,7 @@ static std::vector<Node> buildBVH(const float* P, const uint32_t* idx, uint32_t 
     nodes.emplace_back();
     nodes[id].parent = parent; nodes[id].tStart = s; nodes[id].tCount = e - s;
     if (e - s <= leafSize) return id;
-    float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
-    for (uint32_t i = s; i < e; i++)
-      for (int k = 0; k < 3; k++) { float c = cen[3 * order[i] + k]; mn[k] = std::min(mn[k], c); mx[k] = std::max(mx[k], c); }
-    int ax = 0;
-    for (int k = 1; k < 3; k++) if (mx[k] - mn[k] > mx[ax] - mn[ax]) ax = k;
     uint32_t mid = s + (e - s) / 2;
-    std::nth_element(order.begin() + s, order.begin() + mid, order.begin() + e,
-                     [&](uint32_t a, uint32_t b) { return cen[3 * a + ax] < cen[3 * b + ax]; });
     int l = rec(s, mid, id);
     int r = rec(mid, e, id);
     nodes[id].left = l; nodes[id].right = r;
@@ -477,7 +503,8 @@ void Sculptor::setMesh(std::vector<float> cpos, std::vector<uint32_t> cidx, std:
   build(std::move(cpos), std::move(cidx), std::move(cpaint), std::move(cmask));
 }
 
-void Sculptor::build(std::vector<float>&& cpos, std::vector<uint32_t>&& cidx, std::vector<float>&& cpaint, std::vector<float>&& cmask) {
+void Sculptor::build(std::vector<float>&& cpos, std::vector<uint32_t>&& cidx, std::vector<float>&& cpaint, std::vector<float>&& cmask,
+                     const std::vector<std::vector<float>*>& attrs) {
   nv = (uint32_t)cpos.size() / 3;
   nt = (uint32_t)cidx.size() / 3;
   if (cpaint.size() != (size_t)nv * 3) cpaint.assign((size_t)nv * 3, 1.f);
@@ -512,6 +539,12 @@ void Sculptor::build(std::vector<float>&& cpos, std::vector<uint32_t>&& cidx, st
     memcpy(&paint[3 * v], &cpaint[3 * perm[v]], 12);
     mask[v] = cmask[perm[v]];
   }
+  for (std::vector<float>* a : attrs) {
+    std::vector<float> src(std::move(*a));
+    a->resize((size_t)nv * 3);
+    for (uint32_t v = 0; v < nv; v++) memcpy(&(*a)[3 * v], &src[3 * perm[v]], 12);
+  }
+  if (inStroke) cur = UndoEntry();  // its vertex ids are stale (dynamic topology); the stroke's undo is a snapshot
   Adj a = buildAdj(nv, idx);
   vfStart.swap(a.vfStart); vfList.swap(a.vfList); nbStart.swap(a.nbStart); nbList.swap(a.nbList);
   computeAllNormals();
@@ -524,7 +557,8 @@ void Sculptor::build(std::vector<float>&& cpos, std::vector<uint32_t>&& cidx, st
   leafStamp.assign(nodes.size(), 0); leafStrokeStamp.assign(nodes.size(), 0);
   touchStamp.assign(nv, 0); recIdx.assign(nv, -1);
   geomLeaves.clear(); colorLeaves.clear(); strokeLeaves.clear(); ranges.clear(); grabs.clear();
-  gen = 1; strokeId = 0;
+  gen = 1;  // strokeId keeps counting: touchStamp is 0 here and a stroke in progress must keep recording
+  iperm.swap(newIdx);
   foreignStart.assign(nodes.size() + 1, 0); foreignList.clear();
   for (uint32_t i = 0; i < nodes.size(); i++) {
     const Node& n = nodes[i];
@@ -575,10 +609,8 @@ void Sculptor::refitUp(const std::vector<uint32_t>& leaves) {
 }
 
 void Sculptor::refitAll() {
-  for (int i = (int)nodes.size() - 1; i >= 0; i--) {
-    if (nodes[i].leaf()) fitLeaf(nodes[i], pos.data(), idx.data());
-    else fitInner(nodes, i);
-  }
+  pfor(nodes.size(), 64, [&](size_t b, size_t e) { for (size_t i = b; i < e; i++) if (nodes[i].leaf()) fitLeaf(nodes[i], pos.data(), idx.data()); });
+  for (int i = (int)nodes.size() - 1; i >= 0; i--) if (!nodes[i].leaf()) fitInner(nodes, i);  // children come after parents
 }
 
 // ---------------------------------------------------------------- queries
@@ -681,8 +713,10 @@ void Sculptor::rec(uint32_t v) {
   cur.mask.push_back(mask[v]);
 }
 
-void Sculptor::strokeBegin() {
+void Sculptor::strokeBegin(bool topology) {
   if (inStroke) strokeEnd();
+  if (topology) pushTopo();
+  strokeTopo = topology;
   inStroke = true;
   strokeId++;
   cur = UndoEntry();
@@ -694,8 +728,102 @@ void Sculptor::strokeEnd() {
   grabs.clear();
   refitUp(strokeLeaves);  // exact boxes again after the grow-only updates
   strokeLeaves.clear();
-  if (!cur.v.empty()) pushUndo(std::move(cur));
+  commitStroke();
+  if (strokeTopo) changes++;  // undo is the snapshot taken at strokeBegin
+  else if (!cur.v.empty()) {
+    for (uint32_t& v : cur.v) v = perm[v];  // canonical: a later snapshot restore rebuilds the node order
+    pushUndo(std::move(cur));
+  }
+  strokeTopo = false;
   cur = UndoEntry();
+}
+
+// ---------------------------------------------------------------- layers
+std::vector<std::vector<float>*> Sculptor::layerAttrs() {
+  std::vector<std::vector<float>*> a;
+  if (layers.empty()) return a;
+  a.push_back(&base);
+  for (Layer& l : layers) a.push_back(&l.d);
+  return a;
+}
+
+void Sculptor::commitStroke() {
+  if (layers.empty() || cur.v.empty()) return;
+  int li = active >= 0 && active < (int)layers.size() && layers[active].effective() > 1e-3f ? active : -1;
+  std::vector<float>& src = li >= 0 ? layers[li].d : base;
+  float k = li >= 0 ? 1.f / layers[li].effective() : 1.f;
+  cur.layer = li;
+  cur.src.resize(cur.v.size() * 3);
+  for (size_t i = 0; i < cur.v.size(); i++) {
+    uint32_t v = cur.v[i];
+    for (int c = 0; c < 3; c++) {
+      cur.src[3 * i + c] = src[3 * v + c];
+      src[3 * v + c] += (pos[3 * v + c] - cur.pos[3 * i + c]) * k;
+    }
+  }
+}
+
+void Sculptor::sourcesToPos(uint32_t v) {
+  float p[3] = {base[3 * v], base[3 * v + 1], base[3 * v + 2]};
+  for (const Layer& l : layers) {
+    float e = l.effective();
+    if (e != 0) for (int c = 0; c < 3; c++) p[c] += l.d[3 * v + c] * e;
+  }
+  memcpy(&pos[3 * v], p, 12);
+}
+
+void Sculptor::markAllGeom() { for (uint32_t i = 0; i < nodes.size(); i++) if (nodes[i].leaf()) markGeom(i); }
+
+void Sculptor::allSourcesToPos() {
+  if (layers.empty()) return;
+  pfor(nv, 65536, [&](size_t b, size_t e) { for (size_t v = b; v < e; v++) sourcesToPos((uint32_t)v); });
+  markAllGeom();
+  refitAll();  // raycast and gather need boxes that contain the new positions now, not after the next update()
+}
+
+void Sculptor::bakeLayers() { layers.clear(); std::vector<float>().swap(base); active = -1; }
+
+void Sculptor::addLayer() {
+  if (!nt || busy() || layers.size() >= MAX_LAYERS) return;
+  pushTopo();
+  if (layers.empty()) base = pos;
+  Layer l;
+  char name[32];
+  snprintf(name, sizeof name, "Layer %d", (int)layers.size() + 1);
+  l.name = name;
+  l.d.assign((size_t)nv * 3, 0.f);
+  layers.push_back(std::move(l));
+  active = (int)layers.size() - 1;
+}
+
+void Sculptor::deleteLayer(int i) {
+  if (i < 0 || i >= (int)layers.size() || busy()) return;
+  pushTopo();
+  layers.erase(layers.begin() + i);
+  if (layers.empty()) { pos = base; markAllGeom(); refitAll(); bakeLayers(); }
+  else allSourcesToPos();
+  if (active == i) active = -1;
+  else if (active > i) active--;
+}
+
+void Sculptor::mergeLayers() {
+  if (layers.empty() || busy()) return;
+  pushTopo();
+  bakeLayers();
+}
+
+void Sculptor::setLayerStrength(int i, float s) {
+  if (i < 0 || i >= (int)layers.size() || busy() || layers[i].strength == s) return;
+  layers[i].strength = s;
+  allSourcesToPos();
+  changes++;
+}
+
+void Sculptor::setLayerVisible(int i, bool on) {
+  if (i < 0 || i >= (int)layers.size() || busy() || layers[i].visible == on) return;
+  layers[i].visible = on;
+  allSourcesToPos();
+  changes++;
 }
 
 void Sculptor::dab(int brush, const float c[3], float r, float s, float sign, float focal, const float rgb[3]) {
@@ -714,6 +842,18 @@ void Sculptor::dab(int brush, const float c[3], float r, float s, float sign, fl
     constexpr size_t G = 16384;
     const size_t chunks = (n + G - 1) / G;
     std::vector<float> part(chunks * 7, 0.f);
+    const bool useAlpha = alphaN > 1;
+    const float ir = 1.f / r, an1 = (float)(alphaN - 1);
+    auto alphaAt = [&](const float* p) {  // bilinear; the dab square [-r, r]^2 in the alpha frame maps to the image
+      float d[3];
+      sub3(p, c, d);
+      float x = (dot3(d, aRight) * ir + 1) * 0.5f * an1, y = (1 - dot3(d, aUp) * ir) * 0.5f * an1;
+      if (x < 0 || y < 0 || x > an1 || y > an1) return 0.f;
+      int x0 = std::min((int)x, alphaN - 2), y0 = std::min((int)y, alphaN - 2);
+      float fx = x - x0, fy = y - y0;
+      const float* a = &alpha[(size_t)y0 * alphaN + x0];
+      return (a[0] * (1 - fx) + a[1] * fx) * (1 - fy) + (a[alphaN] * (1 - fx) + a[alphaN + 1] * fx) * fy;
+    };
     pfor(chunks, 1, [&](size_t cb, size_t ce) {
       const float* M = mask.data();
       const float* NR = nrm.data();
@@ -725,6 +865,7 @@ void Sculptor::dab(int brush, const float c[3], float r, float s, float sign, fl
           uint32_t v = S[i];
           float f = lut[(int)(SD[i] * 1023.f)];
           W[i] = useMask ? f * (1 - M[v]) : f;
+          if (useAlpha) W[i] *= alphaAt(P + 3 * v);
           const float *nn = NR + 3 * v, *p = P + 3 * v;
           a0 += nn[0] * f; a1 += nn[1] * f; a2 += nn[2] * f;
           a3 += p[0] * f; a4 += p[1] * f; a5 += p[2] * f; a6 += f;
@@ -869,6 +1010,223 @@ void Sculptor::snake(const float c[3], float r, float focal, const float d[3]) {
   afterMove(sel.data(), sel.size(), touchedLeaves);
 }
 
+int Sculptor::pickVertex(const float p[3], float maxDist) const {
+  if (nodes.empty()) return -1;
+  float best = maxDist * maxDist;
+  int bv = -1, stack[128], sp = 0;
+  stack[sp++] = 0;
+  while (sp) {
+    const Node& n = nodes[stack[--sp]];
+    if (boxDist2(n, p) > best) continue;
+    if (!n.leaf()) { stack[sp++] = n.left; stack[sp++] = n.right; continue; }
+    for (uint32_t v = n.vStart; v < n.vStart + n.vCount; v++) {
+      float d[3];
+      sub3(&pos[3 * v], p, d);
+      float d2 = dot3(d, d);
+      if (d2 <= best) { best = d2; bv = (int)v; }
+    }
+  }
+  return bv;
+}
+
+int Sculptor::grabVertex(int v) {
+  if (v < 0 || v >= (int)nv || mask[v] >= 1) return -1;
+  Grab g;
+  rec((uint32_t)v);
+  g.v.push_back((uint32_t)v); g.w.push_back(1 - mask[v]);
+  g.orig.insert(g.orig.end(), &pos[3 * v], &pos[3 * v] + 3);
+  for (uint32_t q = vfStart[v]; q < vfStart[v + 1]; q++) {  // every leaf with a triangle on v
+    uint32_t l = faceLeaf[vfList[q]];
+    if (std::find(g.leaves.begin(), g.leaves.end(), l) == g.leaves.end()) g.leaves.push_back(l);
+  }
+  grabs.push_back(std::move(g));
+  return (int)grabs.size() - 1;
+}
+
+// ---------------------------------------------------------------- alpha
+void Sculptor::setAlpha(const float* img, int size) {
+  alphaN = img && size > 1 ? size : 0;
+  alpha.assign(img, img + (size_t)alphaN * alphaN);
+}
+void Sculptor::setAlphaFrame(const float right[3], const float up[3]) { memcpy(aRight, right, 12); memcpy(aUp, up, 12); }
+
+// ---------------------------------------------------------------- transform
+void Sculptor::transformBegin() {
+  if (!nt || inStroke || inTransform) return;
+  inTransform = true;
+  if (layers.empty()) {  // stroke-style undo of every vertex; cur.pos[3v] is vertex v's start position
+    strokeBegin();
+    for (uint32_t v = 0; v < nv; v++) rec(v);
+  } else {               // with layers the base and every layer move: snapshot undo, keep the start values
+    pushTopo();
+    tBase = base;
+    tLayers.clear();
+    for (const Layer& l : layers) tLayers.push_back(l.d);
+  }
+}
+
+void Sculptor::transformApply(const float m[12]) {
+  if (!inTransform) return;
+  const bool lay = !layers.empty();
+  pfor(nv, 16384, [&](size_t b, size_t e) {
+    for (size_t v = b; v < e; v++) {
+      float w = 1 - mask[v];
+      auto affine = [&](const float* o, float* out, bool linearOnly) {
+        for (int r = 0; r < 3; r++) {
+          float t = m[4 * r] * o[0] + m[4 * r + 1] * o[1] + m[4 * r + 2] * o[2] + (linearOnly ? 0.f : m[4 * r + 3]);
+          out[r] = o[r] + (t - o[r]) * w;
+        }
+      };
+      if (!lay) { affine(&cur.pos[3 * v], &pos[3 * v], false); continue; }
+      affine(&tBase[3 * v], &base[3 * v], false);
+      for (size_t i = 0; i < layers.size(); i++) affine(&tLayers[i][3 * v], &layers[i].d[3 * v], true);
+      sourcesToPos((uint32_t)v);
+    }
+  });
+  markAllGeom();
+  refitAll();
+}
+
+void Sculptor::transformEnd() {
+  if (!inTransform) return;
+  inTransform = false;
+  if (layers.empty()) strokeEnd();
+  else { std::vector<float>().swap(tBase); tLayers.clear(); changes++; }
+}
+
+void Sculptor::pivot(float out[3]) const {
+  float mn[3] = {1e30f, 1e30f, 1e30f}, mx[3] = {-1e30f, -1e30f, -1e30f};
+  for (uint32_t v = 0; v < nv; v++) {
+    if (mask[v] >= 0.5f) continue;
+    for (int k = 0; k < 3; k++) { mn[k] = std::min(mn[k], pos[3 * v + k]); mx[k] = std::max(mx[k], pos[3 * v + k]); }
+  }
+  if (mn[0] > mx[0]) { float b[4]; bounds(b); memcpy(out, b, 12); return; }
+  for (int k = 0; k < 3; k++) out[k] = (mn[k] + mx[k]) / 2;
+}
+
+// ---------------------------------------------------------------- dynamic topology
+// Red-green refinement: every long edge near the dabs gets a midpoint, and each triangle is split by how many of
+// its edges were split (1 -> 2, 2 -> 3, 3 -> 4), which keeps the mesh conforming. Several passes run on plain
+// arrays (only the children of split triangles are checked again), then the mesh is rebuilt once.
+// shortcut: split only, no edge collapse; triangles do not get coarser again (smooth or remesh for that).
+bool Sculptor::refine(const float* C, size_t count, float r, float maxEdge, uint32_t maxTris) {
+  if (!nt || !count || maxEdge <= 0 || r <= 0) return false;
+  const float r2 = r * r, e2 = maxEdge * maxEdge;
+  std::vector<uint32_t> cand;  // triangles to check for long edges
+  {
+    std::vector<uint8_t> inReg(nt, 0);
+    for (size_t ci = 0; ci < count; ci++) {
+      const float* cc = C + 3 * ci;
+      int stack[128], sp = 0;
+      stack[sp++] = 0;
+      while (sp) {
+        const Node& n = nodes[stack[--sp]];
+        if (boxDist2(n, cc) > r2) continue;
+        if (!n.leaf()) { stack[sp++] = n.left; stack[sp++] = n.right; continue; }
+        for (uint32_t t = n.tStart; t < n.tStart + n.tCount; t++) {
+          if (inReg[t]) continue;
+          for (int k = 0; k < 3; k++) {
+            float d[3];
+            sub3(&pos[3 * idx[3 * t + k]], cc, d);
+            if (dot3(d, d) < r2) { inReg[t] = 1; cand.push_back(t); break; }
+          }
+        }
+      }
+    }
+  }
+  std::vector<float> P, PA, M;
+  std::vector<uint32_t> I;
+  std::vector<std::vector<float>> extra;
+  bool copied = false;
+  uint32_t n = nv, T = nt;
+  auto key = [](uint32_t a, uint32_t b) { if (a > b) std::swap(a, b); return ((uint64_t)a << 32) | b; };
+  for (int pass = 0; pass < 6 && !cand.empty(); pass++) {
+    const float* PP = copied ? P.data() : pos.data();
+    const uint32_t* II = copied ? I.data() : idx.data();
+    std::unordered_map<uint64_t, uint32_t> mid;
+    std::vector<uint8_t> endp(n, 0);
+    uint32_t nn = n;
+    for (uint32_t t : cand)
+      for (int k = 0; k < 3; k++) {
+        uint32_t a = II[3 * t + k], b = II[3 * t + (k + 1) % 3];
+        float d[3];
+        sub3(PP + 3 * a, PP + 3 * b, d);
+        if (dot3(d, d) > e2 && mid.emplace(key(a, b), nn).second) { nn++; endp[a] = endp[b] = 1; }
+      }
+    if (mid.empty() || (uint64_t)T + 3 * mid.size() > maxTris) break;
+    if (!copied) {
+      commitStroke();  // layer sources must hold the stroke so far before the arrays are rebuilt
+      P = pos; PA = paint; M = mask; I = idx;
+      if (!layers.empty()) { extra.push_back(base); for (const Layer& l : layers) extra.push_back(l.d); }
+      copied = true;
+    }
+    P.resize((size_t)nn * 3); PA.resize((size_t)nn * 3); M.resize(nn);
+    for (auto& x : extra) x.resize((size_t)nn * 3);
+    for (const auto& [k, m] : mid) {
+      uint32_t a = (uint32_t)(k >> 32), b = (uint32_t)k;
+      for (int c = 0; c < 3; c++) {
+        P[3 * m + c] = 0.5f * (P[3 * a + c] + P[3 * b + c]);
+        PA[3 * m + c] = 0.5f * (PA[3 * a + c] + PA[3 * b + c]);
+        for (auto& x : extra) x[3 * m + c] = 0.5f * (x[3 * a + c] + x[3 * b + c]);
+      }
+      M[m] = 0.5f * (M[a] + M[b]);
+    }
+    std::vector<uint32_t> J, kids;
+    J.reserve(I.size() + mid.size() * 9);
+    auto emit = [&](uint32_t x, uint32_t y, uint32_t z) { kids.push_back((uint32_t)(J.size() / 3)); J.push_back(x); J.push_back(y); J.push_back(z); };
+    auto d2 = [&](uint32_t x, uint32_t y) { float d[3]; sub3(&P[3 * x], &P[3 * y], d); return dot3(d, d); };
+    for (uint32_t t = 0; t < T; t++) {
+      const uint32_t* tv = &I[3 * t];
+      uint32_t ms[3] = {NONE, NONE, NONE};
+      int ns = 0;
+      if (endp[tv[0]] + endp[tv[1]] + endp[tv[2]] >= 2)
+        for (int k = 0; k < 3; k++) {
+          auto it = mid.find(key(tv[k], tv[(k + 1) % 3]));
+          if (it != mid.end()) { ms[k] = it->second; ns++; }
+        }
+      if (ns == 0) { J.insert(J.end(), tv, tv + 3); continue; }
+      if (ns == 3) {
+        emit(tv[0], ms[0], ms[2]); emit(ms[0], tv[1], ms[1]); emit(ms[2], ms[1], tv[2]); emit(ms[0], ms[1], ms[2]);
+      } else if (ns == 1) {
+        int k = ms[0] != NONE ? 0 : ms[1] != NONE ? 1 : 2;
+        uint32_t x = tv[k], y = tv[(k + 1) % 3], z = tv[(k + 2) % 3], m = ms[k];
+        emit(x, m, z); emit(m, y, z);
+      } else {  // two splits: rotate so the unsplit edge is z -> x
+        int k = ms[0] == NONE ? 0 : ms[1] == NONE ? 1 : 2;
+        uint32_t x = tv[(k + 1) % 3], y = tv[(k + 2) % 3], z = tv[k], m1 = ms[(k + 1) % 3], m2 = ms[(k + 2) % 3];
+        emit(m1, y, m2);
+        if (d2(x, m2) <= d2(m1, z)) { emit(x, m1, m2); emit(x, m2, z); }
+        else { emit(x, m1, z); emit(m1, m2, z); }
+      }
+    }
+    I.swap(J);
+    T = (uint32_t)(I.size() / 3);
+    n = nn;
+    cand.clear();  // next pass: the new triangles that are still near a dab
+    for (uint32_t t : kids)
+      for (int k = 0; k < 3; k++) {
+        const float* q = &P[3 * I[3 * t + k]];
+        bool nearDab = false;
+        for (size_t ci = 0; ci < count && !nearDab; ci++) { float d[3]; sub3(q, C + 3 * ci, d); nearDab = dot3(d, d) < r2; }
+        if (nearDab) { cand.push_back(t); break; }
+      }
+  }
+  if (!copied) return false;
+  Level lv;
+  lv.n = n;
+  lv.idx = std::make_shared<const std::vector<uint32_t>>(I);
+  levels = {lv};
+  L = 0;
+  std::vector<std::vector<float>*> at;
+  for (auto& x : extra) at.push_back(&x);
+  build(std::move(P), std::move(I), std::move(PA), std::move(M), at);
+  if (!layers.empty()) {
+    base = std::move(extra[0]);
+    for (size_t i = 0; i < layers.size(); i++) layers[i].d = std::move(extra[i + 1]);
+  }
+  return true;
+}
+
 // Moved vertices: grow their owner leaf boxes (so gather() stays exact) and queue the touched leaves.
 // Every triangle that contains a moved vertex lies in a touched leaf. Boxes are refit exactly in update().
 void Sculptor::afterMove(const uint32_t* vs, size_t n, const std::vector<uint32_t>& leaves) {
@@ -974,25 +1332,44 @@ size_t Sculptor::update() {
 }
 
 // ---------------------------------------------------------------- undo
+size_t Snapshot::bytes() const {
+  size_t b = (pos.size() + paint.size() + mask.size() + base.size()) * 4;
+  for (const Layer& l : layers) b += l.d.size() * 4;
+  for (const Level& lv : levels) {  // shared between snapshots: counted for each, which errs on the safe side
+    if (lv.idx) b += lv.idx->size() * 4;
+    for (auto* a : {&lv.detail, &lv.paint, &lv.mask}) if (*a) b += (*a)->size() * 4;
+  }
+  return b;
+}
+
 std::unique_ptr<Snapshot> Sculptor::capture() const {
   auto s = std::make_unique<Snapshot>();
   s->pos = canon(pos, 3); s->paint = canon(paint, 3); s->mask = canon(mask, 1);
   s->levels = levels; s->L = L;
+  if (!layers.empty()) {
+    s->base = canon(base, 3);
+    s->layers = layers;
+    for (Layer& l : s->layers) l.d = canon(l.d, 3);
+    s->active = active;
+  }
   return s;
 }
 
 void Sculptor::restore(const Snapshot& s) {
   levels = s.levels; L = s.L;
-  build(std::vector<float>(s.pos), std::vector<uint32_t>(*levels[L].idx), std::vector<float>(s.paint), std::vector<float>(s.mask));
+  layers = s.layers; base = s.base; active = s.active;
+  build(std::vector<float>(s.pos), std::vector<uint32_t>(*levels[L].idx), std::vector<float>(s.paint), std::vector<float>(s.mask), layerAttrs());
 }
 
 void Sculptor::pushUndo(UndoEntry&& e) {
   undos.push_back(std::move(e));
   redos.clear();
+  changes++;
   for (;;) {
-    size_t topo = 0;
-    for (auto& u : undos) topo += u.topo ? 1 : 0;
-    if (undos.size() <= MAX_UNDO && topo <= MAX_TOPO_UNDO) break;
+    size_t bytes = 0;
+    for (auto& u : undos)
+      bytes += u.topo ? u.topo->bytes() : (u.v.size() + u.pos.size() + u.paint.size() + u.mask.size() + u.src.size()) * 4;
+    if (undos.size() <= 1 || (undos.size() <= MAX_UNDO && bytes <= MAX_TOPO_BYTES)) break;
     undos.erase(undos.begin());
   }
 }
@@ -1005,7 +1382,7 @@ void Sculptor::pushTopo() {
 }
 
 bool Sculptor::moveEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& to) {
-  if (inStroke || from.empty()) return false;
+  if (busy() || from.empty()) return false;
   UndoEntry e = std::move(from.back());
   from.pop_back();
   if (e.topo) {
@@ -1013,10 +1390,18 @@ bool Sculptor::moveEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& t
     restore(*e.topo);
     e.topo = std::move(now);
   } else {
+    // with layers the stroke's source values are swapped and the shown position is rebuilt from them, so the
+    // result stays right even if a layer's strength changed since the stroke
+    std::vector<float>* src = nullptr;
+    if (e.layer >= -1 && !layers.empty()) src = e.layer >= 0 && e.layer < (int)layers.size() ? &layers[e.layer].d : &base;
     for (size_t i = 0; i < e.v.size(); i++) {
-      uint32_t v = e.v[i];
+      uint32_t v = iperm[e.v[i]];
       for (int k = 0; k < 3; k++) { std::swap(pos[3 * v + k], e.pos[3 * i + k]); std::swap(paint[3 * v + k], e.paint[3 * i + k]); }
       std::swap(mask[v], e.mask[i]);
+      if (src && e.src.size() == e.v.size() * 3) {
+        for (int k = 0; k < 3; k++) std::swap((*src)[3 * v + k], e.src[3 * i + k]);
+        sourcesToPos(v);
+      }
       packColor(v);
       markColor(v);
       for (uint32_t q = vfStart[v]; q < vfStart[v + 1]; q++) markGeom(faceLeaf[vfList[q]]);
@@ -1024,6 +1409,7 @@ bool Sculptor::moveEntry(std::vector<UndoEntry>& from, std::vector<UndoEntry>& t
     refitAll();
   }
   to.push_back(std::move(e));
+  changes++;
   return true;
 }
 
@@ -1032,16 +1418,19 @@ bool Sculptor::redo() { return moveEntry(redos, undos); }
 
 // ---------------------------------------------------------------- topology ops
 void Sculptor::primitive(int kind) {
+  if (busy()) return;
   std::vector<float> P;
   std::vector<uint32_t> I;
   makePrimitive(kind, P, I);
   pushTopo();
+  bakeLayers();
   setMesh(std::move(P), std::move(I));
 }
 
 bool Sculptor::divide(uint32_t maxTris) {
-  if (L != (int)levels.size() - 1 || (uint64_t)nt * 4 > maxTris) return false;
+  if (busy() || L != (int)levels.size() - 1 || (uint64_t)nt * 4 > maxTris) return false;
   pushTopo();
+  bakeLayers();
   std::vector<float> cp = canon(pos, 3), cpaint = canon(paint, 3), cmask = canon(mask, 1);
   SubRes r = loopSubdivide(cp.data(), nv, *levels[L].idx, cpaint.data(), cmask.data());
   Level lv;
@@ -1054,8 +1443,9 @@ bool Sculptor::divide(uint32_t maxTris) {
 }
 
 bool Sculptor::levelDown() {
-  if (L == 0) return false;
+  if (busy() || L == 0) return false;
   pushTopo();
+  bakeLayers();
   Level &hi = levels[L], &lo = levels[L - 1];
   std::vector<float> cp = canon(pos, 3);
   std::vector<float> low(cp.begin(), cp.begin() + (size_t)lo.n * 3);
@@ -1071,8 +1461,9 @@ bool Sculptor::levelDown() {
 }
 
 bool Sculptor::levelUp() {
-  if (L >= (int)levels.size() - 1) return false;
+  if (busy() || L >= (int)levels.size() - 1) return false;
   pushTopo();
+  bakeLayers();
   Level &lo = levels[L], &hi = levels[L + 1];
   std::vector<float> cp = canon(pos, 3);
   SubRes base = loopSubdivide(cp.data(), lo.n, *lo.idx, nullptr, nullptr);
@@ -1083,7 +1474,7 @@ bool Sculptor::levelUp() {
 }
 
 bool Sculptor::deleteHigher() {
-  if (L >= (int)levels.size() - 1) return false;
+  if (busy() || L >= (int)levels.size() - 1) return false;
   pushTopo();
   levels.resize(L + 1);
   return true;
@@ -1091,7 +1482,7 @@ bool Sculptor::deleteHigher() {
 
 // Voxelize (ray parity along X), surface nets, Taubin, project back onto the old surface.
 bool Sculptor::remesh(int res) {
-  if (!nt) return false;
+  if (!nt || busy()) return false;
   const float* P = pos.data();
   float mn[3] = {nodes[0].mn[0], nodes[0].mn[1], nodes[0].mn[2]};
   float sz[3] = {nodes[0].mx[0] - mn[0], nodes[0].mx[1] - mn[1], nodes[0].mx[2] - mn[2]};
@@ -1240,12 +1631,13 @@ bool Sculptor::remesh(int res) {
     }
   });
   pushTopo();
+  bakeLayers();
   setMesh(std::move(np), std::move(ni), std::move(npaint), std::move(nmask));
   return true;
 }
 
 void Sculptor::maskOp(int op) {
-  if (!nt) return;
+  if (!nt || busy()) return;
   strokeBegin();
   for (uint32_t v = 0; v < nv; v++) rec(v);
   if (op == MASK_INVERT) for (float& m : mask) m = 1 - m;
@@ -1266,6 +1658,7 @@ void Sculptor::maskOp(int op) {
 
 // ---------------------------------------------------------------- OBJ
 bool Sculptor::loadOBJ(const char* s, size_t len) {
+  if (busy()) return false;
   std::vector<float> P, C;
   std::vector<uint32_t> I;
   bool hasColor = false;
@@ -1310,6 +1703,7 @@ bool Sculptor::loadOBJ(const char* s, size_t len) {
   if (I.empty()) return false;
   normalizeMesh(P);
   pushTopo();
+  bakeLayers();
   setMesh(std::move(P), std::move(I), hasColor ? std::move(C) : std::vector<float>());
   return true;
 }
@@ -1328,6 +1722,137 @@ std::string Sculptor::saveOBJ() const {
   }
   for (uint32_t t = 0; t < nt; t++) out.append(buf, snprintf(buf, sizeof buf, "f %u %u %u\n", idx[3 * t] + 1, idx[3 * t + 1] + 1, idx[3 * t + 2] + 1));
   return out;
+}
+
+std::string Sculptor::saveSTL() const {
+  std::string out(80, '\0');
+  memcpy(&out[0], "Argile sculpt export", 20);
+  out.reserve(84 + (size_t)nt * 50);
+  uint32_t n = nt;
+  out.append((const char*)&n, 4);
+  for (uint32_t t = 0; t < nt; t++) {
+    float rec[12];
+    faceNormal(pos.data(), &idx[3 * t], rec);
+    float l = std::sqrt(dot3(rec, rec));
+    for (int k = 0; k < 3; k++) rec[k] = l > 0 ? rec[k] / l : 0;
+    for (int c = 0; c < 3; c++) memcpy(&rec[3 + 3 * c], &pos[3 * idx[3 * t + c]], 12);
+    out.append((const char*)rec, 48);
+    out.append(2, '\0');
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- project (.argile)
+// Little-endian binary: magic, then the Snapshot (canonical order) and layer settings. Arrays are length-prefixed.
+static const char MAGIC[8] = {'A', 'R', 'G', 'I', 'L', 'E', '0', '1'};
+
+namespace {
+struct Out {
+  std::string s;
+  void u32(uint32_t v) { s.append((const char*)&v, 4); }
+  void f32(float v) { s.append((const char*)&v, 4); }
+  template <class T> void arr(const std::vector<T>& a) { u32((uint32_t)a.size()); s.append((const char*)a.data(), a.size() * sizeof(T)); }
+};
+struct In {
+  const char *p, *e;
+  bool ok = true;
+  uint32_t u32() { uint32_t v = 0; if (e - p < 4) { ok = false; return 0; } memcpy(&v, p, 4); p += 4; return v; }
+  uint32_t peek() const { uint32_t v = 0; if (e - p >= 4) memcpy(&v, p, 4); return v; }
+  float f32() { uint32_t v = u32(); float f; memcpy(&f, &v, 4); return f; }
+  template <class T> bool arr(std::vector<T>& a, size_t want) {  // want: the exact element count expected
+    uint32_t n = u32();
+    if (!ok || n != want || (size_t)(e - p) / sizeof(T) < n) return ok = false;
+    a.resize(n);
+    if (n) memcpy(a.data(), p, (size_t)n * sizeof(T));
+    p += (size_t)n * sizeof(T);
+    return true;
+  }
+};
+}  // namespace
+
+std::string Sculptor::saveProject() const {
+  auto snap = capture();
+  Out o;
+  o.s.reserve(snap->bytes() + 256);
+  o.s.append(MAGIC, 8);
+  o.u32((uint32_t)snap->L); o.u32((uint32_t)snap->levels.size());
+  for (const Level& lv : snap->levels) {
+    o.u32(lv.n);
+    o.arr(*lv.idx);
+    o.u32((lv.detail ? 1u : 0u) | (lv.paint ? 2u : 0u) | (lv.mask ? 4u : 0u));
+    if (lv.detail) o.arr(*lv.detail);
+    if (lv.paint) o.arr(*lv.paint);
+    if (lv.mask) o.arr(*lv.mask);
+  }
+  o.arr(snap->pos); o.arr(snap->paint); o.arr(snap->mask);
+  o.u32((uint32_t)snap->layers.size()); o.u32((uint32_t)snap->active);
+  if (!snap->layers.empty()) o.arr(snap->base);
+  for (const Layer& l : snap->layers) {
+    o.u32((uint32_t)l.name.size()); o.s += l.name;
+    o.f32(l.strength); o.u32(l.visible ? 1 : 0);
+    o.arr(l.d);
+  }
+  return std::move(o.s);
+}
+
+// Files come from disk: every count and index is checked before anything changes.
+bool Sculptor::loadProject(const char* data, size_t len) {
+  if (inStroke || inTransform || len < 8 || memcmp(data, MAGIC, 8)) return false;
+  In in{data + 8, data + len};
+  Snapshot s;
+  s.L = (int)in.u32();
+  uint32_t nl = in.u32();
+  if (!in.ok || nl < 1 || nl > 16 || s.L < 0 || s.L >= (int)nl) return false;
+  for (uint32_t i = 0; i < nl; i++) {
+    Level lv;
+    lv.n = in.u32();
+    uint32_t ni = in.peek();
+    std::vector<uint32_t> I;
+    // every level has at most the vertices of a level whose positions (12 bytes each) are in the file
+    if (!in.ok || lv.n == 0 || lv.n > len / 12 || ni == 0 || ni % 3 || !in.arr(I, ni)) return false;
+    for (uint32_t x : I) if (x >= lv.n) return false;
+    for (size_t t = 0; t < I.size(); t += 3)
+      if (I[t] == I[t + 1] || I[t + 1] == I[t + 2] || I[t] == I[t + 2]) return false;  // subdivision assumes real triangles
+    if (i > 0) {  // each level is the Loop subdivision of the one below: 4x the triangles, one new vertex per edge
+      const Level& lo = s.levels[i - 1];
+      Adj a = buildAdj(lo.n, *lo.idx);
+      if (I.size() != lo.idx->size() * 4 || (size_t)lv.n != lo.n + a.nbList.size() / 2) return false;
+    }
+    lv.idx = std::make_shared<const std::vector<uint32_t>>(std::move(I));
+    uint32_t flags = in.u32();
+    std::vector<float> det, pa, ma;
+    if ((flags & 1) && !in.arr(det, (size_t)lv.n * 3)) return false;
+    if ((flags & 2) && !in.arr(pa, (size_t)lv.n * 3)) return false;
+    if ((flags & 4) && !in.arr(ma, lv.n)) return false;
+    if ((int)i > s.L && flags != 7) return false;  // levels above the current one are rebuilt from these
+    if (flags & 1) lv.detail = std::make_shared<const std::vector<float>>(std::move(det));
+    if (flags & 2) lv.paint = std::make_shared<const std::vector<float>>(std::move(pa));
+    if (flags & 4) lv.mask = std::make_shared<const std::vector<float>>(std::move(ma));
+    s.levels.push_back(lv);
+  }
+  const uint32_t n = s.levels[s.L].n;
+  if (!in.arr(s.pos, (size_t)n * 3) || !in.arr(s.paint, (size_t)n * 3) || !in.arr(s.mask, n)) return false;
+  uint32_t nlay = in.u32();
+  s.active = (int)in.u32();
+  if (!in.ok || nlay > MAX_LAYERS || s.active < -1 || s.active >= (int)nlay) return false;
+  if (nlay && !in.arr(s.base, (size_t)n * 3)) return false;
+  for (uint32_t i = 0; i < nlay; i++) {
+    Layer l;
+    uint32_t nameLen = in.u32();
+    if (!in.ok || nameLen > 256 || (size_t)(in.e - in.p) < nameLen) return false;
+    l.name.assign(in.p, nameLen);
+    in.p += nameLen;
+    float st = in.f32();
+    l.strength = finite(st) ? clampf(st, 0, 2) : 1.f;
+    l.visible = in.u32() != 0;
+    if (!in.arr(l.d, (size_t)n * 3)) return false;
+    s.layers.push_back(std::move(l));
+  }
+  if (!in.ok) return false;
+  for (float x : s.pos) if (!finite(x)) return false;
+  pushTopo();
+  restore(s);
+  return true;
 }
 
 }  // namespace argile

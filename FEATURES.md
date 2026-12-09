@@ -20,19 +20,22 @@ Argile is an original app that covers the core sculpting loop. Below is the feat
 | Subdivision | Divide, step levels up/down, keep detail across levels, Del Higher | Yes: Loop subdivision, tangent-space detail between levels |
 | DynaMesh | Voxel remesh to even topology | Yes: Voxel Remesh (resolution slider; projects back onto the old surface, carries paint and mask) |
 | Materials | MatCaps, flat shading, wireframe (PolyFrame) | Yes: 6 procedural matcaps, Flat, Wireframe |
-| Undo | Undo history | Yes: 60 steps |
-| Import/Export | OBJ, GoZ, FBX, etc. | OBJ only (with vertex colors) |
+| Undo | Undo history | Yes: 60 steps, within a 1 GB memory budget |
+| Import/Export | OBJ, GoZ, FBX, etc. | OBJ (with vertex colors) and STL export (desktop) |
+| Project files | ZPR / ZTL, autosave | Yes (desktop): `.argile` with levels, paint, mask and layers; autosave and crash recovery |
 | Primitives | Sphere, cube, cylinder, torus, plane | Yes |
 | SubTools | Multiple objects, merge, split, append | No |
 | Polygroups | Group-by, visibility by group | No |
-| Sculptris Pro | Dynamic tessellation while sculpting | No (use Voxel Remesh instead) |
+| Sculptris Pro | Dynamic tessellation while sculpting | Partly (desktop): Dynamic topology splits triangles under the brush; it does not collapse them |
 | ZRemesher / Retopo brush | Quad retopology | No |
 | ZModeler | Poly modeling (extrude, inset, edge loops) | No |
 | ZSpheres | Armature-based base meshes | No |
-| Alphas / Stencils | Textured brush stamps | No |
-| Gizmo / Transpose | Move, rotate, scale tools | No |
+| Alphas / Stencils | Textured brush stamps | Alphas yes (desktop): 5 built in plus your own image. Stencils no |
+| Gizmo / Transpose | Move, rotate, scale tools | Yes (desktop): gizmo moves, rotates and scales the unmasked part |
 | Live Boolean | Boolean preview and merge | No |
-| Layers / Morph targets | Sculpt layers, morph brush | No |
+| Layers / Morph targets | Sculpt layers, morph brush | Layers yes (desktop), with strength and visibility. Morph brush no |
+| Point editing | Move single points (ZModeler) | Yes (desktop): Vertex tool |
+| Image planes | Reference images, Spotlight | Yes (desktop): one reference image, behind or in front, plus view presets |
 | UV Master / textures | UV unwrap, map baking | No |
 | BPR render | Shadows, AO, render passes | No (matcap viewport only) |
 | Scripting | ZScript, Python | No |

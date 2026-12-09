@@ -1,2 +1,30 @@
-// App icon: Explorer, taskbar and title bar use resource 1. Source art and generator: native/icon/.
+// App icon (Explorer, taskbar, title bar use resource 1) and file properties. Icon art and generator: native/icon/.
+#include <winver.h>
+#include "version.h"
+
 1 ICON "icon/argile.ico"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION ARGILE_VERSION_MAJOR, ARGILE_VERSION_MINOR, ARGILE_VERSION_PATCH, 0
+PRODUCTVERSION ARGILE_VERSION_MAJOR, ARGILE_VERSION_MINOR, ARGILE_VERSION_PATCH, 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName", "SunlayGGX"
+      VALUE "FileDescription", "Argile: digital sculpting for pen and touch"
+      VALUE "FileVersion", ARGILE_VERSION
+      VALUE "LegalCopyright", "Copyright (c) 2026 SunlayGGX. MIT License."
+      VALUE "OriginalFilename", "Argile.exe"
+      VALUE "ProductName", "Argile"
+      VALUE "ProductVersion", ARGILE_VERSION
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

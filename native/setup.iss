@@ -1,8 +1,10 @@
 ; Argile installer, built with Inno Setup 6.3 or newer (https://jrsoftware.org/isinfo.php).
 ; One setup exe for both Windows x64 and ARM64. Build both apps first, then the installer:
 ;   build.bat x64 && build.bat arm64
-;   "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" native\setup.iss    -> build\ArgileSetup-0.0.1.exe
-#define AppVersion "0.0.1"
+;   "%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" native\setup.iss    -> build\ArgileSetup-<version>.exe
+; The version comes from version.h, shared with the app.
+#include "version.h"
+#define AppVersion ARGILE_VERSION
 
 [Setup]
 ; AppId identifies the app for upgrades and uninstall: never change it.
@@ -36,9 +38,13 @@ OutputDir=..\build
 OutputBaseFilename=ArgileSetup-{#AppVersion}
 UninstallDisplayIcon={app}\Argile.exe
 UninstallDisplayName=Argile
+VersionInfoVersion={#AppVersion}
+; refresh Explorer after the .argile association changes
+ChangesAssociations=yes
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "assoc"; Description: "Open .argile project files with Argile"; GroupDescription: "File types:"
 
 [Files]
 Source: "..\build\arm64\Argile.exe"; DestDir: "{app}"; Check: IsArm64; Flags: ignoreversion
@@ -48,6 +54,17 @@ Source: "..\build\x64\Argile.exe"; DestDir: "{app}"; Check: not IsArm64; Flags: 
 Name: "{group}\Argile"; Filename: "{app}\Argile.exe"
 Name: "{group}\{cm:UninstallProgram,Argile}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Argile"; Filename: "{app}\Argile.exe"; Tasks: desktopicon
+
+[Registry]
+; HKA: the current user's classes for a "me only" install, the machine's for "all users"
+Root: HKA; Subkey: "Software\Classes\.argile"; ValueType: string; ValueName: ""; ValueData: "Argile.Project"; Flags: uninsdeletevalue uninsdeletekeyifempty; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Argile.Project"; ValueType: string; ValueName: ""; ValueData: "Argile sculpt"; Flags: uninsdeletekey; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Argile.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\Argile.exe,0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Argile.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Argile.exe"" ""%1"""; Tasks: assoc
+; Argile in the "Open with" list for OBJ files, without taking over their default program
+Root: HKA; Subkey: "Software\Classes\Applications\Argile.exe"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\Argile.exe\SupportedTypes"; ValueType: string; ValueName: ".obj"; ValueData: ""; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\Argile.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\Argile.exe"" ""%1"""; Flags: uninsdeletekey
 
 [Run]
 Filename: "{app}\Argile.exe"; Description: "{cm:LaunchProgram,Argile}"; Flags: nowait postinstall skipifsilent

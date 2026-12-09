@@ -126,6 +126,199 @@ static void tests() {
   CHECK(!s.loadOBJ("garbage", 7), "OBJ garbage rejected");
 }
 
+static float meanZ(const Sculptor& s) { double z = 0; for (uint32_t v = 0; v < s.nv; v++) z += s.pos[3 * v + 2]; return (float)(z / s.nv); }
+
+static void featureTests() {
+  Sculptor s;
+  float o[3] = {0, 0, 5}, d[3] = {0, 0, -1}, front[3] = {0, 0, 1};
+  Hit h;
+
+  // Project round trip keeps levels, paint and mask; corrupt data is rejected and changes nothing.
+  s.primitive(P_SPHERE);
+  s.dab(B_PAINT, front, 0.3f, 1, 1, 0, RED);
+  float back[3] = {0, 0, -1};
+  s.dab(B_MASK, back, 0.2f, 1, 1, 0, WHITE);
+  s.divide(8000000);
+  s.dab(B_STANDARD, front, 0.1f, 1, 1, 0, WHITE);
+  s.levelDown();
+  auto low = probe(s);
+  std::string proj = s.saveProject();
+  s.primitive(P_CUBE);
+  CHECK(s.loadProject(proj.data(), proj.size()) && s.levelCount() == 2 && s.level() == 0, "project load (levels %d, at %d)", s.levelCount(), s.level());
+  CHECK(probeDiff(probe(s), low) < 1e-5f, "project keeps the surface");
+  CHECK(s.levelUp() && s.raycast(o, d, h) && h.p[2] > 1.001f, "project keeps the detail of the higher level");
+  bool painted = false, masked = false;
+  for (float x : s.paint) painted |= x < 1;
+  for (float x : s.mask) masked |= x > 0;
+  CHECK(painted && masked, "project keeps paint and mask");
+  uint32_t nv = s.nv;
+  for (size_t cut : {proj.size() - 1, proj.size() / 2, (size_t)20}) CHECK(!s.loadProject(proj.data(), cut) && s.nv == nv, "truncated project (%zu) rejected", cut);
+  std::string bad = proj;
+  bad[30] ^= 0x55;
+  CHECK(!s.loadProject(bad.data(), bad.size()) || s.nv > 0, "corrupt project does not crash");
+  CHECK(!s.loadProject("ARGILE01", 8), "empty project rejected");
+
+  // STL: header, count, 50 bytes per triangle.
+  std::string stl = s.saveSTL();
+  CHECK(stl.size() == 84 + (size_t)s.nt * 50 && *(const uint32_t*)&stl[80] == s.nt, "STL size");
+
+  // Transform: move the unmasked part, undo restores it; a fully masked vertex stays put.
+  s.primitive(P_SPHERE);
+  for (int i = 0; i < 3; i++) s.dab(B_MASK, front, 0.4f, 1, 1, 0, WHITE);
+  int fixedV = -1;
+  for (uint32_t v = 0; v < s.nv; v++) if (s.mask[v] >= 1) { fixedV = (int)v; break; }
+  CHECK(fixedV >= 0, "mask reaches 1");
+  if (fixedV < 0) return;
+  float fixedP[3] = {s.pos[3 * fixedV], s.pos[3 * fixedV + 1], s.pos[3 * fixedV + 2]};
+  auto pre = probe(s);
+  float z0 = meanZ(s);
+  const float shift[12] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0.5f};
+  s.transformBegin(); s.transformApply(shift); s.transformApply(shift); s.transformEnd();  // applies replace, not add
+  CHECK(meanZ(s) > z0 + 0.3f && meanZ(s) < z0 + 0.5f, "transform moves the unmasked part (%f)", meanZ(s) - z0);
+  CHECK(!memcmp(fixedP, &s.pos[3 * fixedV], 12), "transform leaves masked vertices");
+  CHECK(s.undo() && probeDiff(probe(s), pre) < 1e-5f, "undo transform");
+
+  // Vertex tool: one vertex moves, its neighbors do not.
+  s.maskOp(MASK_CLEAR);
+  int v = s.pickVertex(front, 0.05f);
+  CHECK(v >= 0 && std::fabs(s.pos[3 * v + 2] - 1) < 0.05f, "pick vertex");
+  float before[3] = {s.pos[3 * v], s.pos[3 * v + 1], s.pos[3 * v + 2]};
+  int nb = s.pickVertex(before, 0) == v ? -1 : 0;
+  std::vector<float> posBefore = s.pos;
+  s.strokeBegin();
+  int g = s.grabVertex(v);
+  float up[3] = {0, 0, 0.3f};
+  s.grabMove(g, up);
+  s.strokeEnd();
+  size_t moved = 0;
+  for (uint32_t i = 0; i < s.nv * 3; i++) moved += s.pos[i] != posBefore[i];
+  CHECK(nb == -1 && moved == 1 && std::fabs(s.pos[3 * v + 2] - before[2] - 0.3f) < 1e-6f, "vertex tool moves one vertex (%zu coords)", moved);
+  CHECK(s.undo() && s.pos == posBefore, "undo vertex move");
+
+  // Layers: sculpt on a layer, its strength scales it, hiding removes it, undo works after a strength change.
+  s.primitive(P_SPHERE);
+  auto plain = probe(s);
+  s.addLayer();
+  CHECK(s.layerCount() == 1 && s.activeLayer() == 0, "add layer");
+  s.dab(B_STANDARD, front, 0.3f, 1, 1, 0, WHITE);
+  s.raycast(o, d, h);
+  float full = h.p[2] - 1;
+  CHECK(full > 0.005f, "sculpt on layer (%f)", full);
+  s.setLayerStrength(0, 0.5f);
+  s.raycast(o, d, h);
+  CHECK(std::fabs((h.p[2] - 1) - full * 0.5f) < full * 0.05f, "layer strength 0.5 (%f vs %f)", h.p[2] - 1, full);
+  s.setLayerVisible(0, false);
+  CHECK(probeDiff(probe(s), plain) < 1e-5f, "hidden layer");
+  s.setLayerVisible(0, true);
+  s.setLayerStrength(0, 1);
+  CHECK(s.undo() && probeDiff(probe(s), plain) < 1e-5f, "undo layer stroke after strength changes");
+  CHECK(s.redo() && s.raycast(o, d, h) && std::fabs(h.p[2] - 1 - full) < 1e-4f, "redo layer stroke");
+  std::string withLayers = s.saveProject();
+  s.setActiveLayer(-1);
+  s.dab(B_STANDARD, front, 0.3f, 1, 1, 0, WHITE);  // into the base: survives hiding the layer
+  s.setLayerVisible(0, false);
+  CHECK(s.raycast(o, d, h) && h.p[2] > 1.001f, "base stroke independent of the layer (%f, full %f)", h.p[2], full);
+  s.setLayerVisible(0, true);
+  CHECK(s.loadProject(withLayers.data(), withLayers.size()) && s.layerCount() == 1 && s.layer(0).name == "Layer 1", "project keeps layers");
+  CHECK(s.raycast(o, d, h) && std::fabs(h.p[2] - 1 - full) < 1e-4f, "project keeps layer offsets");
+  s.deleteLayer(0);
+  CHECK(s.layerCount() == 0 && probeDiff(probe(s), plain) < 1e-5f, "delete layer removes its offsets");
+  CHECK(s.undo() && s.layerCount() == 1 && s.raycast(o, d, h) && std::fabs(h.p[2] - 1 - full) < 1e-4f, "undo delete layer");
+  s.mergeLayers();
+  CHECK(s.layerCount() == 0 && s.raycast(o, d, h) && std::fabs(h.p[2] - 1 - full) < 1e-4f, "merge keeps the surface");
+
+  // Alpha: a half-black image only lets the dab move the side under its white half.
+  s.primitive(P_SPHERE);
+  std::vector<float> img(64 * 64);
+  for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) img[y * 64 + x] = x < 32 ? 0.f : 1.f;
+  float right[3] = {1, 0, 0}, upv[3] = {0, 1, 0};
+  s.setAlpha(img.data(), 64);
+  s.setAlphaFrame(right, upv);
+  posBefore = s.pos;
+  s.dab(B_STANDARD, front, 0.3f, 1, 1, 0, WHITE);
+  s.setAlpha(nullptr, 0);
+  float leftMove = 0, rightMove = 0;
+  for (uint32_t i = 0; i < s.nv; i++) {
+    float m = std::fabs(s.pos[3 * i + 2] - posBefore[3 * i + 2]);
+    if (s.pos[3 * i] < -0.05f) leftMove = std::max(leftMove, m); else if (s.pos[3 * i] > 0.05f) rightMove = std::max(rightMove, m);
+  }
+  CHECK(leftMove == 0 && rightMove > 0.002f, "alpha masks the dab (left %f, right %f)", leftMove, rightMove);
+
+  // Dynamic topology: refining adds triangles only near the dab, keeps the surface closed, undo restores.
+  s.primitive(P_SPHERE);
+  s.divide(8000000);  // levels are dropped by refine
+  pre = probe(s);
+  uint32_t t0 = s.nt;
+  s.strokeBegin(true);
+  bool ref = s.refine(front, 1, 0.2f, 0.004f, 8000000);
+  s.dab(B_STANDARD, front, 0.2f, 1, 1, 0, WHITE);
+  s.strokeEnd();
+  CHECK(ref && s.nt > t0 && s.levelCount() == 1, "refine splits (%u -> %u tris)", t0, s.nt);
+  CHECK(euler(s) == 2, "refine keeps a closed genus-0 mesh (chi %ld)", euler(s));
+  CHECK(volume(s) > 4.1, "refine keeps outward faces (%f)", volume(s));
+  float far[3] = {0, 0, -1};
+  CHECK(!s.refine(far, 1, 0.01f, 1.f, 8000000), "no split where edges are short enough");
+  CHECK(s.undo() && s.nt == t0 && probeDiff(probe(s), pre) < 1e-5f && s.levelCount() == 2, "undo dynamic topology stroke");
+  // with a layer: offsets follow the new vertices
+  s.addLayer();
+  s.dab(B_STANDARD, front, 0.3f, 1, 1, 0, WHITE);
+  s.raycast(o, d, h);
+  float lay = h.p[2];
+  s.strokeBegin(true);
+  s.refine(front, 1, 0.2f, 0.004f, 8000000);
+  s.strokeEnd();
+  CHECK(s.layerCount() == 1 && s.raycast(o, d, h) && std::fabs(h.p[2] - lay) < 1e-3f, "refine keeps layer offsets");
+  s.setLayerVisible(0, false);
+  CHECK(s.raycast(o, d, h) && std::fabs(h.p[2] - 1) < 2e-3f, "refined layer hides cleanly (%f)", h.p[2]);
+
+  // Regressions from review.
+  // A stroke keeps recording after a dynamic-topology rebuild: the Layer brush must not crash, and a layer gets the dabs.
+  s.primitive(P_SPHERE);
+  s.addLayer();
+  s.strokeBegin(true);
+  s.dab(B_LAYER, front, 0.2f, 1, 1, 0, WHITE);
+  s.refine(front, 1, 0.2f, 0.004f, 8000000);
+  s.dab(B_LAYER, front, 0.2f, 1, 1, 0, WHITE);
+  s.dab(B_STANDARD, front, 0.2f, 1, 1, 0, WHITE);
+  s.strokeEnd();
+  s.raycast(o, d, h);
+  float onLayer = h.p[2] - 1;
+  s.setLayerStrength(0, 0.5f);
+  s.raycast(o, d, h);
+  CHECK(onLayer > 0.01f && std::fabs((h.p[2] - 1) - onLayer * 0.5f) < onLayer * 0.05f, "dabs after a rebuild go into the layer (%f of %f)", h.p[2] - 1, onLayer);
+  // Older strokes undo correctly after a snapshot restore rebuilt the vertex order.
+  s.primitive(P_SPHERE);
+  auto clean = probe(s);
+  s.dab(B_STANDARD, front, 0.3f, 1, 1, 0, WHITE);
+  s.addLayer();
+  CHECK(s.undo() && s.undo() && probeDiff(probe(s), clean) < 1e-5f, "stroke, add layer, undo, undo (%f)", probeDiff(probe(s), clean));
+  s.dab(B_STANDARD, front, 0.3f, 1, 1, 0, WHITE);
+  s.divide(8000000);
+  CHECK(s.undo() && s.undo() && probeDiff(probe(s), clean) < 1e-5f, "stroke, divide, undo, undo (%f)", probeDiff(probe(s), clean));
+  // Mesh-wide operations wait while a transform is in progress.
+  s.transformBegin();
+  CHECK(!s.divide(8000000) && !s.remesh(64) && !s.undo(), "no topology change or undo during a transform");
+  s.maskOp(MASK_INVERT);
+  s.addLayer();
+  CHECK(s.layerCount() == 0, "no layer added during a transform");
+  s.transformApply(shift);
+  s.transformEnd();
+  CHECK(s.undo() && probeDiff(probe(s), clean) < 1e-5f, "transform still undoes after refused operations");
+  // Malformed projects: a huge vertex count and a degenerate triangle are rejected, not crashed on.
+  auto u32 = [](std::string& b, uint32_t v) { b.append((const char*)&v, 4); };
+  std::string huge("ARGILE01", 8);
+  u32(huge, 1); u32(huge, 2);                                  // L=1, two levels
+  u32(huge, 0xFFFFFFFFu); u32(huge, 3); u32(huge, 0); u32(huge, 1); u32(huge, 2); u32(huge, 0);
+  huge.append(64, '\0');
+  CHECK(!s.loadProject(huge.data(), huge.size()), "huge vertex count rejected");
+  std::string degen("ARGILE01", 8);
+  u32(degen, 0); u32(degen, 1);                                // L=0, one level
+  u32(degen, 3); u32(degen, 3); u32(degen, 0); u32(degen, 0); u32(degen, 0); u32(degen, 0);
+  u32(degen, 9); degen.append(36, '\0'); u32(degen, 9); degen.append(36, '\0'); u32(degen, 3); degen.append(12, '\0');
+  u32(degen, 0); u32(degen, 0xFFFFFFFFu);
+  CHECK(!s.loadProject(degen.data(), degen.size()), "degenerate triangle rejected");
+}
+
 static void bench() {
   printf("\nbench (radius 0.15 = ~70px at default zoom, X symmetry, 4 dabs per frame)\n");
   Sculptor s;
@@ -184,11 +377,28 @@ static void bench() {
     printf("  remesh %d: %.0f ms -> %u verts\n", res, (now() - t0) / 1000, s.nv);
     s.undo();
   }
+  // Dynamic topology: one frame's refine along a stroke, on a fresh sphere and on a 4x denser one.
+  for (int dense = 0; dense < 2; dense++) {
+    Sculptor d;
+    d.primitive(P_SPHERE);
+    if (dense) d.divide(8000000);
+    d.strokeBegin(true);
+    double tr = 0;
+    int frames = 0;
+    for (int i = 0; i < 40; i++) {
+      float a = -0.6f + i * 0.03f, c[6] = {std::sin(a), 0.1f, std::cos(a), std::sin(a + 0.015f), 0.1f, std::cos(a + 0.015f)};
+      t0 = now();
+      if (d.refine(c, 2, 0.15f, 0.15f * 0.04f, 8000000)) frames++;
+      tr += now() - t0;
+    }
+    d.strokeEnd();
+  }
 }
 
 int main(int argc, char** argv) {
   double t0 = now();
   tests();
+  featureTests();
   printf("%s (%d failures, %.0f ms)\n", fails ? "TESTS FAILED" : "tests ok", fails, (now() - t0) / 1000);
   if (argc > 1 && !strcmp(argv[1], "--bench")) bench();
   return fails ? 1 : 0;
