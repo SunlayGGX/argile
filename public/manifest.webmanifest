@@ -1,0 +1,10 @@
+{
+  "name": "Argile",
+  "short_name": "Argile",
+  "description": "Digital sculpting for pen and touch",
+  "start_url": "./",
+  "display": "fullscreen",
+  "background_color": "#1b1c1f",
+  "theme_color": "#1b1c1f",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

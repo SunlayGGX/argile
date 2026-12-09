@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#1b1c1f">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg">
+  <title>Argile</title>
+  <meta name="claude:search" content="Argile is a digital sculpting app for pen and touch tablets. Sculpt a clay-like 3D model with brushes such as clay, crease, inflate, move and snake hook, with symmetry, masking, polypaint, subdivision levels and voxel remeshing. Dark studio interface with a matcap-shaded model, brush shelf on the left and tool panel on the right. Similar to desktop sculpting tools.">
+
+  <link rel="stylesheet" href="src/style.css">
+</head>
+<body>
+  <canvas id="view"></canvas>
+
+  <header id="top">
+    <button data-action="undo" title="Undo (Ctrl+Z, two-finger tap)" aria-label="Undo">↶</button>
+    <button data-action="redo" title="Redo (Ctrl+Y, three-finger tap)" aria-label="Redo">↷</button>
+    <label class="slider">Size<input type="range" data-key="size" min="5" max="300" step="1"><output></output></label>
+    <label class="slider">Intensity<input type="range" data-key="intensity" min="0.01" max="1" step="0.01"><output></output></label>
+    <label class="slider">Focal<input type="range" data-key="focal" min="-1" max="1" step="0.05"><output></output></label>
+    <div class="group" role="group" aria-label="Symmetry">
+      <span>Sym</span>
+      <button data-toggle="symX">X</button><button data-toggle="symY">Y</button><button data-toggle="symZ">Z</button>
+    </div>
+    <span id="stats"></span>
+    <button data-action="panel" title="Menu" aria-label="Menu">☰</button>
+  </header>
+
+  <nav id="brushes" aria-label="Brushes"></nav>
+
+  <aside id="panel">
+    <section><h3>New</h3><div class="grid" id="prims"></div></section>
+    <section><h3>File</h3>
+      <div class="grid"><button data-action="import">Import OBJ</button><button data-action="export">Export OBJ</button></div>
+    </section>
+    <section><h3>Subdivision <span id="level"></span></h3>
+      <div class="grid">
+        <button data-action="divide" title="Ctrl+D">Divide</button>
+        <button data-action="delhigher">Del Higher</button>
+        <button data-action="lower" title="Shift+D">Lower</button>
+        <button data-action="higher" title="D">Higher</button>
+      </div>
+    </section>
+    <section><h3>Voxel Remesh</h3>
+      <label class="slider">Resolution<input type="range" data-key="res" min="32" max="256" step="8"><output></output></label>
+      <div class="grid"><button data-action="remesh" title="Rebuild even topology; removes subdivision levels">Remesh</button></div>
+    </section>
+    <section><h3>Mask</h3>
+      <div class="grid">
+        <button data-action="maskInvert">Invert</button><button data-action="maskClear">Clear</button>
+        <button data-action="maskBlur">Blur</button><button data-action="maskSharpen">Sharpen</button>
+      </div>
+    </section>
+    <section><h3>Symmetry</h3>
+      <label class="slider">Radial (Y)<input type="range" data-key="radial" min="1" max="16" step="1"><output></output></label>
+    </section>
+    <section><h3>Material</h3>
+      <div class="grid" id="matcaps"></div>
+      <label class="row">Paint color<input type="color" data-key="color"></label>
+      <div class="grid"><button data-toggle="wire">Wireframe</button><button data-toggle="flat">Flat</button><button data-action="frame" title="F">Frame</button></div>
+    </section>
+    <section><h3>Pen</h3>
+      <div class="grid"><button data-toggle="pSize">Pressure → Size</button><button data-toggle="pInt">Pressure → Intensity</button></div>
+      <label class="slider">Lazy<input type="range" data-key="lazy" min="0" max="80" step="1"><output></output></label>
+      <label class="slider">Spacing<input type="range" data-key="spacing" min="0.03" max="0.5" step="0.01"><output></output></label>
+    </section>
+    <section class="help"><h3>Controls</h3>
+      <p>Pen on model: sculpt · pen on background: rotate<br>
+      One finger: rotate · two fingers: pan + pinch zoom<br>
+      Two-finger tap: undo · three-finger tap: redo<br>
+      Pen barrel button: invert · eraser end: smooth<br>
+      Sub / Smooth / Mask buttons: tap to latch, hold for momentary<br>
+      Keys: Alt invert · Shift smooth · Ctrl mask · [ ] size · X sym · W wire · F frame</p>
+    </section>
+  </aside>
+
+  <div id="mods">
+    <button data-mod="sub">Sub</button>
+    <button data-mod="smooth">Smooth</button>
+    <button data-mod="mask">Mask</button>
+  </div>
+
+  <div id="cursor"></div>
+  <div id="toast" role="status"></div>
+  <input type="file" id="file" accept=".obj" hidden>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
