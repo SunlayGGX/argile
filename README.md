@@ -39,6 +39,12 @@ build.bat x64       :: Intel/AMD PCs              -> build\x64\Argile.exe
 build\x64\argile_test.exe --bench                 :: core tests + benchmark
 ```
 
+Installer: needs [Inno Setup 6.3+](https://jrsoftware.org/isinfo.php). Build both apps first. The one setup exe holds both builds and installs the right one for the PC:
+
+```bat
+"%LOCALAPPDATA%\Programs\Inno Setup 6\ISCC.exe" native\setup.iss   :: -> build\ArgileSetup-0.0.1.exe
+```
+
 Web:
 
 ```sh
@@ -49,11 +55,13 @@ node test/bench.mjs
 npm run build      # static site in dist/
 ```
 
-## Install on the Surface Pro
+## Install
 
-1. Copy the `build\arm64` folder (`Argile.exe` and `install.ps1`) to the Surface.
-2. Run `powershell -ExecutionPolicy Bypass -File install.ps1`. This copies the app to `%LOCALAPPDATA%\Programs\Argile` and adds a Start menu entry. You can also just run `Argile.exe` directly.
-3. The exe is unsigned, so SmartScreen may warn you. Click *More info → Run anyway*.
+1. Download `ArgileSetup-0.0.1.exe` from https://sunlayggx.github.io/argile/ (or the GitHub release) and run it.
+2. The installer is unsigned, so SmartScreen may warn you. Click *More info → Run anyway*.
+3. Follow the wizard: install for you only (no admin) or for all users, then pick the folder, the Start menu folder and whether to add a desktop shortcut. Uninstall from *Settings → Apps*.
+
+Nothing else is needed: no npm, Node or runtime. npm is only for developing the web version.
 
 Windows tip: turn on *Settings → Bluetooth & devices → Pen & Windows Ink → Ignore touch input when I'm using my pen* for palm rejection.
 
@@ -76,7 +84,7 @@ Windows tip: turn on *Settings → Bluetooth & devices → Pen & Windows Ink →
 
 - `core/argile.h`, `core/argile.cpp`: C++ sculpt core (mesh, BVH, brushes, undo, Loop subdivision levels, voxel remesh, OBJ).
 - `core/test.cpp`: core tests and benchmark.
-- `native/app.cpp`: desktop app. `native/install.ps1`: per-user installer.
+- `native/app.cpp`: desktop app. `native/setup.iss`: Inno Setup installer script.
 - `src/`: web app and JS core (`mesh.js`, `brushes.js`, `topology.js`, `history.js`, `io.js`, `main.js`).
 - `test/selfcheck.mjs`, `test/bench.mjs`: JS tests and benchmark.
 

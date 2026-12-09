@@ -26,5 +26,4 @@ set FLAGS=/nologo /O2 /Oi /fp:fast /std:c++17 /EHsc /MT /DNDEBUG /W3 /Icore /Fo%
 cl %FLAGS% /c core\argile.cpp || exit /b 1
 cl %FLAGS% core\test.cpp %OUT%\obj\argile.obj /Fe%OUT%\argile_test.exe || exit /b 1
 cl %FLAGS% native\app.cpp %OUT%\obj\argile.obj /Fe%OUT%\Argile.exe /link /SUBSYSTEM:WINDOWS || exit /b 1
-copy /y native\install.ps1 %OUT%\ >nul
 echo built %OUT%
