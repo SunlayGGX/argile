@@ -8,6 +8,7 @@
 #include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#include <winhttp.h>
 #include <d2d1.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -42,6 +43,7 @@ static const wchar_t* VERSION_W = WIDEN(ARGILE_VERSION);
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "winhttp.lib")
 
 using Microsoft::WRL::ComPtr;
 using namespace argile;
@@ -95,6 +97,7 @@ struct Settings {
   int gizmoMode = GZ_MOVE;
   bool refFront = false;
   float refOpacity = 0.5f, refScale = 1, refX = 0, refY = 0;
+  bool checkUpdates = true;            // ask GitHub for a newer release at startup
 } S;
 
 static Sculptor sc;
@@ -165,7 +168,7 @@ static std::vector<SettingRef> settingRefs() {
           {"color_r", &S.color[0]}, {"color_g", &S.color[1]}, {"color_b", &S.color[2]}, {"alpha", nullptr, nullptr, &S.alpha},
           {"dyntopo", nullptr, &S.dyntopo}, {"dyntopo_edge", &S.edge}, {"gizmo_mode", nullptr, nullptr, &S.gizmoMode},
           {"ref_front", nullptr, &S.refFront}, {"ref_opacity", &S.refOpacity}, {"ref_scale", &S.refScale},
-          {"ref_x", &S.refX}, {"ref_y", &S.refY}};
+          {"ref_x", &S.refX}, {"ref_y", &S.refY}, {"check_updates", nullptr, &S.checkUpdates}};
 }
 static std::wstring settingsPath() { std::wstring d = appDataDir(FOLDERID_RoamingAppData); return d.empty() ? d : d + L"\\settings.ini"; }
 static void saveSettings() {
@@ -1180,6 +1183,61 @@ static void about() {
   if (MessageBoxW(hwnd, m.c_str(), L"About Argile", MB_YESNO | MB_ICONINFORMATION) == IDYES)
     ShellExecuteW(nullptr, L"open", L"https://sunlayggx.github.io/argile/", nullptr, nullptr, SW_SHOWNORMAL);
 }
+// ---- update check: the latest GitHub release, fetched on a worker; the window gets the tag in WM_UPDATE_RESULT.
+// Nothing is downloaded or installed: a newer version only shows a banner with a link to the download page.
+static const UINT WM_UPDATE_RESULT = WM_APP + 1;
+static const wchar_t* DOWNLOAD_PAGE = L"https://sunlayggx.github.io/argile/";
+static std::wstring updateVersion;  // a newer version, shown until dismissed
+static bool updateDismissed = false, updateChecking = false;
+static bool parseVersion(const std::wstring& s, int out[3]) {  // "v1.2.3" or "1.2.3"
+  wchar_t extra;
+  return swscanf_s(s.c_str() + (s.size() && (s[0] == L'v' || s[0] == L'V')), L"%d.%d.%d%c", &out[0], &out[1], &out[2], &extra, 1) == 3;
+}
+static void checkForUpdates(bool manual) {
+  if (updateChecking) return;
+  updateChecking = true;
+  std::thread([manual] {
+    std::string body;
+    DWORD status = 0;
+    HINTERNET ses = WinHttpOpen((std::wstring(L"Argile/") + VERSION_W).c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                WINHTTP_NO_PROXY_BYPASS, 0);
+    HINTERNET con = ses ? WinHttpConnect(ses, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0) : nullptr;
+    HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", L"/repos/SunlayGGX/argile/releases/latest", nullptr, WINHTTP_NO_REFERER,
+                                             WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : nullptr;
+    if (req) {
+      WinHttpSetTimeouts(req, 5000, 5000, 5000, 5000);
+      DWORD sz = sizeof status, avail = 0;
+      if (WinHttpSendRequest(req, L"Accept: application/vnd.github+json", (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+          WinHttpReceiveResponse(req, nullptr) &&
+          WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &status, &sz, WINHTTP_NO_HEADER_INDEX))
+        while (status == 200 && body.size() < (1 << 20) && WinHttpQueryDataAvailable(req, &avail) && avail) {
+          std::string chunk(avail, '\0');
+          DWORD got = 0;
+          if (!WinHttpReadData(req, &chunk[0], avail, &got) || !got) break;
+          body.append(chunk.data(), got);
+        }
+    }
+    for (HINTERNET x : {req, con, ses}) if (x) WinHttpCloseHandle(x);
+    std::wstring tag;  // "tag_name": "v0.0.3"
+    size_t k = status == 200 ? body.find("\"tag_name\"") : std::string::npos;
+    size_t a = k == std::string::npos ? k : body.find('"', body.find(':', k) + 1);
+    size_t b = a == std::string::npos ? a : body.find('"', a + 1);
+    if (b != std::string::npos && b - a < 32) for (size_t i = a + 1; i < b; i++) tag += (wchar_t)(unsigned char)body[i];
+    auto* result = new std::wstring(tag);
+    if (!PostMessageW(hwnd, WM_UPDATE_RESULT, manual ? 1 : 0, (LPARAM)result)) delete result;
+  }).detach();
+}
+static void onUpdateResult(bool manual, const std::wstring& tag) {
+  updateChecking = false;
+  int latest[3], mine[3] = {ARGILE_VERSION_MAJOR, ARGILE_VERSION_MINOR, ARGILE_VERSION_PATCH};
+  if (!parseVersion(tag, latest)) { if (manual) say(L"Could not check for updates (offline?)", 3000); return; }
+  if (std::lexicographical_compare(mine, mine + 3, latest, latest + 3)) {
+    updateVersion = std::to_wstring(latest[0]) + L"." + std::to_wstring(latest[1]) + L"." + std::to_wstring(latest[2]);
+    updateDismissed = false;
+  } else if (manual) say(std::wstring(L"Argile ") + VERSION_W + L" is up to date", 3000);
+  needsRender = true;
+}
+
 static void pickColor() {
   static COLORREF custom[16];
   CHOOSECOLORW cc{sizeof cc};
@@ -1259,6 +1317,14 @@ static void layoutUI() {
   modButton({LEFT + 14 * s, my, 76 * s, 76 * s}, L"Sub", S.sub);
   modButton({LEFT + 14 * s, my + 86 * s, 76 * s, 76 * s}, L"Smooth", S.smooth);
   modButton({LEFT + 14 * s, my + 172 * s, 76 * s, 76 * s}, L"Mask", S.mask);
+
+  if (!updateVersion.empty() && !updateDismissed) {  // a newer release exists
+    Rc b{LEFT + 12 * s, TOP + 10 * s, 480 * s, 52 * s};
+    panel(b);
+    if (ui.drawing) text({b.x + 14 * s, b.y, 270 * s, b.h}, L"Argile " + updateVersion + L" is available", C_TXT, tfUI.Get(), DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (button({b.x + 280 * s, b.y + 7 * s, 116 * s, 38 * s}, L"Download", true)) ShellExecuteW(nullptr, L"open", DOWNLOAD_PAGE, nullptr, nullptr, SW_SHOWNORMAL);
+    if (button({b.x + 402 * s, b.y + 7 * s, 70 * s, 38 * s}, L"Later")) updateDismissed = true;
+  }
 
   // tool panel (scrollable)
   if (S.panel) {
@@ -1408,6 +1474,10 @@ static void layoutUI() {
     rows(1);
     slider({px, y, pw, bh}, L"Lazy", S.lazy, 0, 80, L"%.0f", 60 * s); rows(1);
     slider({px, y, pw, bh}, L"Spacing", S.spacing, 0.03f, 0.5f, L"%.2f", 60 * s); rows(1);
+    section(px, y, pw, L"UPDATES");
+    if (button(grid2(0), S.checkUpdates ? L"Check at start: On" : L"Check at start: Off", S.checkUpdates)) S.checkUpdates = !S.checkUpdates;
+    if (button(grid2(1), updateChecking ? L"Checking\x2026" : L"Check now", false, !updateChecking)) checkForUpdates(true);
+    rows(1);
     section(px, y, pw, L"CONTROLS");
     const wchar_t* help[] = {L"Pen on model: sculpt \x00B7 on background: rotate", L"1 finger rotate \x00B7 2 fingers pan + zoom",
                              L"2-finger tap undo \x00B7 3-finger tap redo", L"Barrel button: invert \x00B7 eraser: smooth",
@@ -1793,9 +1863,11 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
           if (!loadReference(p)) say(L"Cannot read that image", 3000);
         } else if (confirmDiscard()) runBusy(L"Opening", [p] { openPath(p); });
       }
+      needsRender = true;
       return 0;
     }
     case WM_TIMER:  // autosave: serialize here, write on a worker so a big mesh does not freeze the pen
+      if (wp == 1) saveSettings();
       if (wp == 1 && docDirty() && sc.changeCount() != autosavedChanges && !st.on && gz.drag < 0) {
         std::wstring path = autosavePath();
         if (!path.empty()) {
@@ -1814,7 +1886,22 @@ static LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       DeleteFileW(autosavePath().c_str());  // a clean exit: nothing to recover
       DestroyWindow(h);
       return 0;
-    case WM_KEYDOWN: case WM_SYSKEYDOWN: onKey(wp, true); return 0;  // swallow Alt so it doesn't open the system menu
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: {
+      if (msg == WM_SYSKEYDOWN && wp == VK_F4) break;  // Alt+F4: let Windows close the window (through WM_CLOSE)
+      WPARAM k = wp;
+      if (!(HIWORD(lp) & KF_EXTENDED)) {  // numpad 1/3/7 with Num Lock off arrive as End/PgDn/Home: still views
+        if (k == VK_END) k = VK_NUMPAD1;
+        else if (k == VK_NEXT) k = VK_NUMPAD3;
+        else if (k == VK_HOME) k = VK_NUMPAD7;
+      }
+      onKey(k, true);
+      return 0;  // other Alt keys are swallowed so Alt doesn't open the system menu
+    }
+    case WM_UPDATE_RESULT: {
+      std::unique_ptr<std::wstring> tag((std::wstring*)lp);
+      onUpdateResult(wp != 0, *tag);
+      return 0;
+    }
     case WM_KEYUP: case WM_SYSKEYUP: onKey(wp, false); return 0;
     case WM_SIZE:
       if (swap && wp != SIZE_MINIMIZED) { W = std::max<int>(1, LOWORD(lp)); H = std::max<int>(1, HIWORD(lp)); createTargets(); needsRender = true; }
@@ -1895,6 +1982,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
   DragAcceptFiles(hwnd, TRUE);
   if (!shot) {
     CreateMutexW(nullptr, TRUE, aliveMutexName(GetCurrentProcessId()).c_str());  // held until the process ends
+    render();  // the app behind the questions below, not a blank window
     for (const std::wstring& rec : orphanAutosaves()) {  // sessions that did not close cleanly
       std::string data;
       if (!readFile(rec, data)) continue;
@@ -1911,6 +1999,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int show) {
     if (openArg && confirmDiscard() && !openPath(openArg))  // after a recovery, ask before the file replaces it
       MessageBoxW(hwnd, (std::wstring(L"Could not open ") + openArg).c_str(), L"Argile", MB_ICONWARNING);
     SetTimer(hwnd, 1, 120000, nullptr);
+    if (S.checkUpdates) checkForUpdates(false);
   }
 
   if (shot) {  // scripted strokes, one frame, save, exit

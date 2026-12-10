@@ -1,6 +1,6 @@
 # Argile
 
-A digital sculpting app for pen and touch, built for the Surface Pro. **Download 0.0.2: https://sunlayggx.github.io/argile/** See [FEATURES.md](FEATURES.md) for what it covers compared to ZBrush.
+A digital sculpting app for pen and touch, built for the Surface Pro. **Download 0.0.3: https://sunlayggx.github.io/argile/** See [FEATURES.md](FEATURES.md) for what it covers compared to ZBrush.
 
 There are two front ends:
 
@@ -60,7 +60,7 @@ npm run build      # static site in dist/
 
 ## Install
 
-1. Download `ArgileSetup-0.0.2.exe` from https://sunlayggx.github.io/argile/ (or the GitHub release) and run it.
+1. Download `ArgileSetup-0.0.3.exe` from https://sunlayggx.github.io/argile/ (or the GitHub release) and run it.
 2. The installer is unsigned, so SmartScreen may warn you. Click *More info → Run anyway*.
 3. Follow the wizard: install for you only (no admin) or for all users, then pick the folder, the Start menu folder, whether to add a desktop shortcut and whether `.argile` files open with Argile. Uninstall from *Settings → Apps*.
 
@@ -78,6 +78,7 @@ Windows tip: turn on *Settings → Bluetooth & devices → Pen & Windows Ink →
 - **Alphas:** brush stamps (pores, scales, weave, cracks, square) or your own grayscale image. They face the screen; raise *Spacing* for separate stamps.
 - **Reference image:** load a picture behind or in front of the model, with opacity, scale and position. View buttons (Front, Right, Top, and opposites; numpad 1, 3, 7, with Ctrl for the opposite) line the model up with blueprints.
 - **Settings** (brush, sizes, toggles, material) are remembered between sessions.
+- **Update check:** at startup Argile asks GitHub for the latest release (in the background, no user data sent) and shows a banner with a link to the download page when a newer version exists. *Check now* and an on/off toggle are under **Updates** in the panel. Nothing is downloaded or installed automatically.
 
 The web version has the core brushes, masking, paint, subdivision and remesh, but not these.
 
