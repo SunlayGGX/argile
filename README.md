@@ -1,6 +1,6 @@
 # Argile
 
-A digital sculpting app for pen and touch, built for the Surface Pro. **Download 0.0.4: https://sunlayggx.github.io/argile/** See [FEATURES.md](FEATURES.md) for what it covers compared to ZBrush.
+A digital sculpting app for pen and touch, built for the Surface Pro. **Download 0.0.3: https://sunlayggx.github.io/argile/** See [FEATURES.md](FEATURES.md) for what it covers compared to ZBrush.
 
 There are two front ends:
 
@@ -60,7 +60,7 @@ npm run build      # static site in dist/
 
 ## Install
 
-1. Download `ArgileSetup-0.0.4.exe` from https://sunlayggx.github.io/argile/ (or the GitHub release) and run it.
+1. Download `ArgileSetup-0.0.3.exe` from https://sunlayggx.github.io/argile/ (or the GitHub release) and run it.
 2. The installer is unsigned, so SmartScreen may warn you. Click *More info → Run anyway*.
 3. Follow the wizard: install for you only (no admin) or for all users, then pick the folder, the Start menu folder, whether to add a desktop shortcut and whether `.argile` files open with Argile. Uninstall from *Settings → Apps*.
 

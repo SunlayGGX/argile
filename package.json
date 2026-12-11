@@ -1,6 +1,6 @@
 {
   "name": "argile",
-  "version": "0.0.4",
+  "version": "0.0.3",
   "description": "Touch-and-pen digital sculpting in the browser",
   "license": "MIT",
   "scripts": {

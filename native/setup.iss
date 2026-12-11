@@ -20,10 +20,9 @@ DefaultDirName={autopf}\Argile
 DefaultGroupName=Argile
 AllowNoIcons=yes
 DisableWelcomePage=no
-; Asks "install for me only" (no admin) or "for all users" (admin), on updates too.
+; Asks "install for me only" (no admin) or "for all users" (admin).
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
-UsePreviousPrivileges=no
 ArchitecturesAllowed=x64compatible or arm64
 ArchitecturesInstallIn64BitMode=x64compatible or arm64
 MinVersion=10.0
@@ -69,22 +68,3 @@ Root: HKA; Subkey: "Software\Classes\Applications\Argile.exe\shell\open\command"
 
 [Run]
 Filename: "{app}\Argile.exe"; Description: "{cm:LaunchProgram,Argile}"; Flags: nowait postinstall skipifsilent
-
-[Code]
-// AppId + "_is1": where Setup writes the uninstall entry
-const UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{35163645-A7D0-46EA-BEBA-DB03971C38E8}_is1';
-
-// Switching between "me only" and "all users" would leave the old copy installed too: offer to remove it.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
-var
-  Root, Code: Integer;
-  Other, Uninstaller: String;
-begin
-  Result := '';
-  if IsAdminInstallMode then begin Root := HKCU64; Other := 'for you only'; end
-  else begin Root := HKLM64; Other := 'for all users'; end;
-  if RegQueryStringValue(Root, UninstallKey, 'UninstallString', Uninstaller) and
-     (SuppressibleMsgBox('Argile is also installed ' + Other + ' on this PC. Remove that copy?',
-                         mbConfirmation, MB_YESNO, IDNO) = IDYES) then
-    ShellExec('', RemoveQuotes(Uninstaller), '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_SHOW, ewWaitUntilTerminated, Code);
-end;
